@@ -376,6 +376,9 @@ module core_top (
         32'h0000010C: begin
           joystick_deadzone <= bridge_wr_data[7:0];
         end
+        32'h110: begin
+          analog_dpad <= bridge_wr_data[0];
+        end
         32'h200: begin
           use_square_pixels <= bridge_wr_data[0];
         end
@@ -676,6 +679,46 @@ module core_top (
       clk_sys_21_48
   );
 
+  // Analog stick -> D-pad, one per controller (clk_74a domain, then synchronized).
+  // Player 1's stick already aims the mouse / lightgun, so it is left alone
+  // while either of those is selected.
+  wire [3:0] stick1_dpad, stick2_dpad, stick3_dpad, stick4_dpad;  // {right, left, down, up}
+
+  analog_stick_dpad stick1 (
+      .clk(clk_74a),
+      .enable(analog_dpad && !lightgun_enabled && !mouse_enabled),
+      .joy(cont1_joy),
+      .dpad(stick1_dpad)
+  );
+  analog_stick_dpad stick2 (
+      .clk(clk_74a),
+      .enable(analog_dpad),
+      .joy(cont2_joy),
+      .dpad(stick2_dpad)
+  );
+  analog_stick_dpad stick3 (
+      .clk(clk_74a),
+      .enable(analog_dpad),
+      .joy(cont3_joy),
+      .dpad(stick3_dpad)
+  );
+  analog_stick_dpad stick4 (
+      .clk(clk_74a),
+      .enable(analog_dpad),
+      .joy(cont4_joy),
+      .dpad(stick4_dpad)
+  );
+
+  wire [3:0] stick1_dpad_s, stick2_dpad_s, stick3_dpad_s, stick4_dpad_s;
+
+  synch_3 #(
+      .WIDTH(16)
+  ) stick_dpad_s (
+      {stick4_dpad, stick3_dpad, stick2_dpad, stick1_dpad},
+      {stick4_dpad_s, stick3_dpad_s, stick2_dpad_s, stick1_dpad_s},
+      clk_sys_21_48
+  );
+
   // Settings
   reg [31:0] reset_delay = 0;
   wire reset_button = reset_delay > 0;
@@ -689,6 +732,7 @@ module core_top (
   reg [7:0] dpad_aim_speed = 0;
   reg [7:0] joystick_deadzone;
   reg mouse_enabled;
+  reg analog_dpad = 0;  // 1 = left analog stick also drives the D-pad
 
   reg use_square_pixels = 0;
   reg blend_enabled = 0;
@@ -794,10 +838,10 @@ module core_top (
       .p1_button_trig_r(cont1_key_s[9]),
       .p1_button_start(cont1_key_s[15]),
       .p1_button_select(cont1_key_s[14]),
-      .p1_dpad_up(cont1_key_s[0]),
-      .p1_dpad_down(cont1_key_s[1]),
-      .p1_dpad_left(cont1_key_s[2]),
-      .p1_dpad_right(cont1_key_s[3]),
+      .p1_dpad_up(cont1_key_s[0] | stick1_dpad_s[0]),
+      .p1_dpad_down(cont1_key_s[1] | stick1_dpad_s[1]),
+      .p1_dpad_left(cont1_key_s[2] | stick1_dpad_s[2]),
+      .p1_dpad_right(cont1_key_s[3] | stick1_dpad_s[3]),
 
       .p1_lstick_x(cont1_joy_x_calibrated),
       .p1_lstick_y(cont1_joy_y_calibrated),
@@ -810,10 +854,10 @@ module core_top (
       .p2_button_trig_r(cont2_key_s[9]),
       .p2_button_start(cont2_key_s[15]),
       .p2_button_select(cont2_key_s[14]),
-      .p2_dpad_up(cont2_key_s[0]),
-      .p2_dpad_down(cont2_key_s[1]),
-      .p2_dpad_left(cont2_key_s[2]),
-      .p2_dpad_right(cont2_key_s[3]),
+      .p2_dpad_up(cont2_key_s[0] | stick2_dpad_s[0]),
+      .p2_dpad_down(cont2_key_s[1] | stick2_dpad_s[1]),
+      .p2_dpad_left(cont2_key_s[2] | stick2_dpad_s[2]),
+      .p2_dpad_right(cont2_key_s[3] | stick2_dpad_s[3]),
 
       .p3_button_a(cont3_key_s[4]),
       .p3_button_b(cont3_key_s[5]),
@@ -823,10 +867,10 @@ module core_top (
       .p3_button_trig_r(cont3_key_s[9]),
       .p3_button_start(cont3_key_s[15]),
       .p3_button_select(cont3_key_s[14]),
-      .p3_dpad_up(cont3_key_s[0]),
-      .p3_dpad_down(cont3_key_s[1]),
-      .p3_dpad_left(cont3_key_s[2]),
-      .p3_dpad_right(cont3_key_s[3]),
+      .p3_dpad_up(cont3_key_s[0] | stick3_dpad_s[0]),
+      .p3_dpad_down(cont3_key_s[1] | stick3_dpad_s[1]),
+      .p3_dpad_left(cont3_key_s[2] | stick3_dpad_s[2]),
+      .p3_dpad_right(cont3_key_s[3] | stick3_dpad_s[3]),
 
       .p4_button_a(cont4_key_s[4]),
       .p4_button_b(cont4_key_s[5]),
@@ -836,10 +880,10 @@ module core_top (
       .p4_button_trig_r(cont4_key_s[9]),
       .p4_button_start(cont4_key_s[15]),
       .p4_button_select(cont4_key_s[14]),
-      .p4_dpad_up(cont4_key_s[0]),
-      .p4_dpad_down(cont4_key_s[1]),
-      .p4_dpad_left(cont4_key_s[2]),
-      .p4_dpad_right(cont4_key_s[3]),
+      .p4_dpad_up(cont4_key_s[0] | stick4_dpad_s[0]),
+      .p4_dpad_down(cont4_key_s[1] | stick4_dpad_s[1]),
+      .p4_dpad_left(cont4_key_s[2] | stick4_dpad_s[2]),
+      .p4_dpad_right(cont4_key_s[3] | stick4_dpad_s[3]),
 
       // ROM loading
       .ioctl_download(ioctl_download),
@@ -1031,4 +1075,44 @@ module core_top (
     end
   endgenerate
 
+endmodule
+
+// Turns an APF analog stick word into D-pad presses.
+// joy[7:0] = stick X, joy[15:8] = stick Y; unsigned, 0x80 = centre,
+// 0x00 = full left/up, 0xFF = full right/down.
+// A direction turns on past ~45% deflection and off again below ~30%, so the
+// D-pad does not chatter near the threshold. Diagonals come out naturally.
+// An all-zero joy word means no analog data, so it is ignored rather than
+// read as "full up-left".
+module analog_stick_dpad (
+    input wire clk,
+    input wire enable,
+    input wire [31:0] joy,
+    output reg [3:0] dpad = 4'b0  // {right, left, down, up}
+);
+  localparam [7:0] ON_LO = 8'h48;  // press below this
+  localparam [7:0] OFF_LO = 8'h58;  // release at or above this
+  localparam [7:0] ON_HI = 8'hB8;  // press above this
+  localparam [7:0] OFF_HI = 8'hA8;  // release at or below this
+
+  wire [7:0] x = joy[7:0];
+  wire [7:0] y = joy[15:8];
+
+  always @(posedge clk) begin
+    if (!enable || joy == 32'd0) begin
+      dpad <= 4'b0;
+    end else begin
+      if (y < ON_LO) dpad[0] <= 1'b1;
+      else if (y >= OFF_LO) dpad[0] <= 1'b0;
+
+      if (y > ON_HI) dpad[1] <= 1'b1;
+      else if (y <= OFF_HI) dpad[1] <= 1'b0;
+
+      if (x < ON_LO) dpad[2] <= 1'b1;
+      else if (x >= OFF_LO) dpad[2] <= 1'b0;
+
+      if (x > ON_HI) dpad[3] <= 1'b1;
+      else if (x <= OFF_HI) dpad[3] <= 1'b0;
+    end
+  end
 endmodule
