@@ -378,6 +378,9 @@ module core_top (
         32'h208: begin
           sync_dejitter <= bridge_wr_data[0];
         end
+        32'h110: begin
+          analog_dpad <= bridge_wr_data[0];
+        end
         32'hF7000000: begin
           analogizer_settings <= bridge_wr_data[13:0];
         end
@@ -758,10 +761,10 @@ module core_top (
 
   wire [3:0] sram_size;
 
-  wire [15:0] cont1_key_s;
-  wire [15:0] cont2_key_s;
-  wire [15:0] cont3_key_s;
-  wire [15:0] cont4_key_s;
+  wire [15:0] cont1_key_raw_s;
+  wire [15:0] cont2_key_raw_s;
+  wire [15:0] cont3_key_raw_s;
+  wire [15:0] cont4_key_raw_s;
   wire [31:0] cont1_joy_s;
 
   wire [15:0] cont1_joy_x = cont1_joy_s[7:0];
@@ -776,7 +779,7 @@ module core_top (
       .WIDTH(32)
   ) cont1_s (
       cont1_key,
-      cont1_key_s,
+      cont1_key_raw_s,
       clk_sys_21_48
   );
 
@@ -784,7 +787,7 @@ module core_top (
       .WIDTH(32)
   ) cont2_s (
       cont2_key,
-      cont2_key_s,
+      cont2_key_raw_s,
       clk_sys_21_48
   );
 
@@ -792,7 +795,7 @@ module core_top (
       .WIDTH(32)
   ) cont3_s (
       cont3_key,
-      cont3_key_s,
+      cont3_key_raw_s,
       clk_sys_21_48
   );
 
@@ -800,7 +803,7 @@ module core_top (
       .WIDTH(32)
   ) cont4_s (
       cont4_key,
-      cont4_key_s,
+      cont4_key_raw_s,
       clk_sys_21_48
   );
 
@@ -826,6 +829,7 @@ module core_top (
   reg [7:0] dpad_aim_speed = 0;
   reg [7:0] joystick_deadzone;
   reg mouse_enabled;
+  reg analog_dpad = 0;  // 1 = left analog stick also drives the D-pad
 
   reg use_square_pixels = 0;
   reg blend_enabled = 0;
@@ -887,6 +891,52 @@ module core_top (
       },
       clk_sys_21_48
   );
+
+  // Analog stick -> D-pad, one per controller (clk_74a domain, then synchronized).
+  // Player 1's stick already aims the mouse / lightgun, so it is left alone
+  // while either of those is selected.
+  wire [3:0] stick1_dpad, stick2_dpad, stick3_dpad, stick4_dpad;  // {right, left, down, up}
+
+  analog_stick_dpad stick1 (
+      .clk(clk_74a),
+      .enable(analog_dpad && !lightgun_enabled && !mouse_enabled),
+      .joy(cont1_joy),
+      .dpad(stick1_dpad)
+  );
+  analog_stick_dpad stick2 (
+      .clk(clk_74a),
+      .enable(analog_dpad),
+      .joy(cont2_joy),
+      .dpad(stick2_dpad)
+  );
+  analog_stick_dpad stick3 (
+      .clk(clk_74a),
+      .enable(analog_dpad),
+      .joy(cont3_joy),
+      .dpad(stick3_dpad)
+  );
+  analog_stick_dpad stick4 (
+      .clk(clk_74a),
+      .enable(analog_dpad),
+      .joy(cont4_joy),
+      .dpad(stick4_dpad)
+  );
+
+  wire [3:0] stick1_dpad_s, stick2_dpad_s, stick3_dpad_s, stick4_dpad_s;
+
+  synch_3 #(
+      .WIDTH(16)
+  ) stick_dpad_s (
+      {stick4_dpad, stick3_dpad, stick2_dpad, stick1_dpad},
+      {stick4_dpad_s, stick3_dpad_s, stick2_dpad_s, stick1_dpad_s},
+      clk_sys_21_48
+  );
+
+  // Pocket pad buttons with the stick directions ORed into the D-pad bits [3:0]
+  wire [15:0] cont1_key_s = cont1_key_raw_s | {12'b0, stick1_dpad_s};
+  wire [15:0] cont2_key_s = cont2_key_raw_s | {12'b0, stick2_dpad_s};
+  wire [15:0] cont3_key_s = cont3_key_raw_s | {12'b0, stick3_dpad_s};
+  wire [15:0] cont4_key_s = cont4_key_raw_s | {12'b0, stick4_dpad_s};
 
   reg new_rtc = 0;
   reg [31:0] prev_time = 0;
@@ -1536,4 +1586,44 @@ module core_top (
     end
   endgenerate
 
+endmodule
+
+// Turns an APF analog stick word into D-pad presses.
+// joy[7:0] = stick X, joy[15:8] = stick Y; unsigned, 0x80 = centre,
+// 0x00 = full left/up, 0xFF = full right/down.
+// A direction turns on past ~45% deflection and off again below ~30%, so the
+// D-pad does not chatter near the threshold. Diagonals come out naturally.
+// An all-zero joy word means no analog data, so it is ignored rather than
+// read as "full up-left".
+module analog_stick_dpad (
+    input wire clk,
+    input wire enable,
+    input wire [31:0] joy,
+    output reg [3:0] dpad = 4'b0  // {right, left, down, up}
+);
+  localparam [7:0] ON_LO = 8'h48;  // press below this
+  localparam [7:0] OFF_LO = 8'h58;  // release at or above this
+  localparam [7:0] ON_HI = 8'hB8;  // press above this
+  localparam [7:0] OFF_HI = 8'hA8;  // release at or below this
+
+  wire [7:0] x = joy[7:0];
+  wire [7:0] y = joy[15:8];
+
+  always @(posedge clk) begin
+    if (!enable || joy == 32'd0) begin
+      dpad <= 4'b0;
+    end else begin
+      if (y < ON_LO) dpad[0] <= 1'b1;
+      else if (y >= OFF_LO) dpad[0] <= 1'b0;
+
+      if (y > ON_HI) dpad[1] <= 1'b1;
+      else if (y <= OFF_HI) dpad[1] <= 1'b0;
+
+      if (x < ON_LO) dpad[2] <= 1'b1;
+      else if (x >= OFF_LO) dpad[2] <= 1'b0;
+
+      if (x > ON_HI) dpad[3] <= 1'b1;
+      else if (x <= OFF_HI) dpad[3] <= 1'b0;
+    end
+  end
 endmodule
