@@ -40,7 +40,8 @@ jobs:
       - name: "🧹 Free disk space"
         run: |
           # The Quartus image unpacks to ~20GB; default runner disk is too small
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/local/.ghcup /usr/local/share/boost /usr/share/swift
           sudo docker image prune -af
           df -h /
 
@@ -79,7 +80,12 @@ jobs:
           build_type=$(map_value "${{ matrix.core }}")
           cmd="docker run --rm -v ${{ github.workspace }}:/build ghcr.io/drizzt/quartus:21.1 quartus_sh -t generate.tcl $build_type"
           echo "Running command: $cmd"
-          eval $cmd
+          # Keep Quartus' very long output out of the runner log (it can fill the disk)
+          if ! eval $cmd > compile.log 2>&1; then
+            tail -n 300 compile.log
+            exit 1
+          fi
+          tail -n 40 compile.log
 
       - name: Upload failure artifact
         uses: actions/upload-artifact@v4
